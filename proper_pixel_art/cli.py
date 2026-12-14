@@ -17,6 +17,25 @@ from proper_pixel_art.config import PixelateConfig
 # preserves animation (and handles single-frame GIFs fine).
 VIDEO_SUFFIXES = frozenset({".mp4", ".gif", ".webm", ".mov", ".avi", ".mkv", ".m4v"})
 
+# Files picked up from an input folder. Videos have to be given one at a time.
+FOLDER_SUFFIXES = frozenset(
+    {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff", ".gif"}
+)
+
+logger = logging.getLogger(__name__)
+
+
+def parse_size(text: str) -> tuple[int, int]:
+    """Parse a ``WIDTHxHEIGHT`` argument."""
+    width, _, height = text.lower().partition("x")
+    try:
+        size = int(width), int(height)
+    except ValueError:
+        size = (0, 0)
+    if min(size) < 1:
+        raise argparse.ArgumentTypeError(f"{text!r} isn't WIDTHxHEIGHT, e.g. 576x247")
+    return size
+
 
 def add_pixelation_args(
     parser: argparse.ArgumentParser,
@@ -84,6 +103,30 @@ def add_pixelation_args(
         type=int,
         default=None,
         help="Width of the pixels in the input image. Omit to detect it automatically.",
+    )
+    pixel_group.add_argument(
+        "-g",
+        "--grid",
+        dest="grid_method",
+        choices=["auto", "uniform", "lines"],
+        default=None,
+        help=(
+            "Pixel grid of still images: uniform has pixels of one size, which "
+            "may be fractional (Nano Banana, or anything scaled evenly), lines "
+            "follows an uneven grid (GPT-4o). auto uses uniform if the image "
+            "fits one (grid.method in the YAML config; default: auto)."
+        ),
+    )
+    pixel_group.add_argument(
+        "--size",
+        dest="size",
+        type=parse_size,
+        metavar="WxH",
+        default=None,
+        help=(
+            "The result's size, if known (e.g. 576x247): the whole image is "
+            "divided evenly into that many pixels. Still images only."
+        ),
     )
     pixel_group.add_argument(
         "-u",
@@ -180,6 +223,20 @@ def config_from_args(
     if explicit:
         cfg = replace(cfg, **explicit)
 
+    grid_method = getattr(args, "grid_method", None)
+    size = getattr(args, "size", None)
+    if grid_method is not None or size is not None:
+        grid = {}
+        if grid_method is not None:
+            grid["method"] = grid_method
+            if grid_method == "lines" and size is None:
+                grid["size"] = None  # a config file's size would overrule it
+        if size is not None:
+            grid["size"] = size
+            if grid_method is None:
+                grid["method"] = "uniform"
+        cfg = replace(cfg, grid=replace(cfg.grid, **grid))
+
     color_method = getattr(args, "color_method", None)
     num_colors = getattr(args, "colors", None)
     if num_colors is not None:
@@ -221,7 +278,7 @@ def build_parser() -> argparse.ArgumentParser:
         description=(
             "Generate true-resolution pixel art from a source image, video, or GIF. "
             "Video and GIF inputs are auto-detected and dispatched to the video "
-            "pipeline. Run 'ppa web' to launch the browser UI."
+            "pipeline. A folder converts every image in it. Run 'ppa web' to launch the browser UI."
         ),
     )
     parser.add_argument(
@@ -233,15 +290,19 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "input_path",
         type=Path,
-        help="Path to the source image, video, or GIF.",
+        help="Path to the source image, video, or GIF, or to a folder of images.",
     )
     parser.add_argument(
         "-o",
         "--output",
         dest="out_path",
         type=Path,
-        default=Path("."),
-        help="Path where the pixelated image will be saved. Can be either a directory or a file path.",
+        default=None,
+        help=(
+            "Path where the pixelated image will be saved. Can be either a directory "
+            "or a file path (default: the current directory). For an input folder "
+            "it's a directory (default: 'pixelated' inside the input folder)."
+        ),
     )
     add_config_args(parser)
 
@@ -288,6 +349,89 @@ def _web_main(argv: list[str]) -> None:
     create_demo().launch(server_name=args.host, server_port=args.port)
 
 
+def convert_file(
+    input_path: Path,
+    out_path: Path,
+    config: PixelateConfig,
+    intermediate_dir: Path | None = None,
+) -> Path:
+    """Pixelate one image, video or GIF; returns the path of the result."""
+    # Debug images go in a per-input subdirectory named after the input stem
+    # (e.g. --intermediate-dir foo + wisp.mp4 -> foo/wisp/), mirroring the
+    # stem-based output-path convention and keeping multiple runs from
+    # clobbering each other in a shared directory.
+    if intermediate_dir is not None:
+        intermediate_dir = intermediate_dir / input_path.stem
+        intermediate_dir.mkdir(parents=True, exist_ok=True)
+
+    if input_path.suffix.lower() in VIDEO_SUFFIXES:
+        # Deferred import so image runs don't pay the cv2 import cost.
+        from proper_pixel_art import video
+
+        return video.pixelate_video(
+            input_path=input_path,
+            output_path=out_path,
+            config=config,
+            intermediate_dir=intermediate_dir,
+        )
+
+    with Image.open(input_path) as img:
+        pixelated = pixelate(
+            img, config=config, intermediate_dir=intermediate_dir
+        ).image
+
+    width, height = pixelated.size
+
+    out_path = resolve_output_path(out_path, input_path, f"_{width}x{height}")
+    out_path.parent.mkdir(exist_ok=True, parents=True)
+
+    pixelated.save(out_path)
+    return out_path
+
+
+def convert_folder(
+    folder: Path,
+    out_dir: Path,
+    config: PixelateConfig,
+    intermediate_dir: Path | None = None,
+) -> int:
+    """Pixelate every image in a folder (not its subfolders) into ``out_dir``.
+
+    An image that fails is reported and the rest are still done. Returns how
+    many failed.
+    """
+    paths = sorted(
+        path
+        for path in folder.iterdir()
+        if path.is_file() and path.suffix.lower() in FOLDER_SUFFIXES
+    )
+    if not paths:
+        logger.warning("No images in %s", folder)
+    stems = [path.stem.lower() for path in paths]
+    out_dir.mkdir(exist_ok=True, parents=True)
+    failed = 0
+    for number, path in enumerate(paths, 1):
+        logger.info("[%s/%s] %s", number, len(paths), path.name)
+        # cat.png and cat.jpg each get a folder, as their results may have the
+        # same name
+        unique = stems.count(path.stem.lower()) == 1
+        target = out_dir if unique else out_dir / path.suffix[1:].lower()
+        debug_dir = intermediate_dir
+        if debug_dir is not None and not unique:
+            debug_dir = debug_dir / path.suffix[1:].lower()
+        try:
+            target.mkdir(exist_ok=True)
+            result = convert_file(path, target, config, debug_dir)
+        except Exception as exc:  # one bad file shouldn't end the batch
+            logger.error("  failed: %s: %s", type(exc).__name__, exc)
+            failed += 1
+        else:
+            logger.info("  -> %s", result)
+    if failed:
+        logger.error("%s of %s images failed", failed, len(paths))
+    return failed
+
+
 def main(argv: list[str] | None = None) -> None:
     argv = sys.argv[1:] if argv is None else argv
 
@@ -309,38 +453,18 @@ def main(argv: list[str] | None = None) -> None:
     except ValueError as exc:
         parser.error(str(exc))
 
-    # Debug images go in a per-input subdirectory named after the input stem
-    # (e.g. --intermediate-dir foo + wisp.mp4 -> foo/wisp/), mirroring the
-    # stem-based output-path convention and keeping multiple runs from
-    # clobbering each other in a shared directory.
-    intermediate_dir = args.intermediate_dir
-    if intermediate_dir is not None:
-        intermediate_dir = intermediate_dir / input_path.stem
-        intermediate_dir.mkdir(parents=True, exist_ok=True)
-
-    if input_path.suffix.lower() in VIDEO_SUFFIXES:
-        # Deferred import so image runs don't pay the cv2 import cost.
-        from proper_pixel_art import video
-
-        video.pixelate_video(
-            input_path=input_path,
-            output_path=Path(args.out_path),
-            config=config,
-            intermediate_dir=intermediate_dir,
-        )
+    if input_path.is_dir():
+        out_dir = args.out_path or input_path / "pixelated"
+        if out_dir.is_file() or out_dir.suffix.lower() in FOLDER_SUFFIXES:
+            parser.error(f"-o has to be a folder for a folder of images, not {out_dir}")
+        if out_dir.resolve() == input_path.resolve():
+            # The results would be converted again by the next run
+            parser.error("-o can't be the input folder itself")
+        if convert_folder(input_path, out_dir, config, args.intermediate_dir):
+            sys.exit(1)
         return
 
-    img = Image.open(input_path)
-    pixelated = pixelate(img, config=config, intermediate_dir=intermediate_dir).image
-
-    width, height = pixelated.size
-
-    out_path = resolve_output_path(
-        Path(args.out_path), input_path, f"_{width}x{height}"
-    )
-    out_path.parent.mkdir(exist_ok=True, parents=True)
-
-    pixelated.save(out_path)
+    convert_file(input_path, args.out_path or Path("."), config, args.intermediate_dir)
 
 
 if __name__ == "__main__":

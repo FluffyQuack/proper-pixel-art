@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased (fork)
+
+- Evenly scaled images, such as Nano Banana's, are read on a uniform grid of
+  fractional pixels, which gives them their exact size (576x247 rather than
+  about 600x260). It's used when the image fits one; `--grid lines` (or
+  `grid.method: lines` in the config) always detects lines as before.
+- `--size WxH` (`grid.size`) for results whose size is known.
+- `ppa <folder>` converts every image in a folder.
+- `PixelateResult.pixel_width` is a float on a uniform grid.
+
 ## 2.0.0
 
 A breaking cleanup release: the config object is now the single source of

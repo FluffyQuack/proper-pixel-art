@@ -45,6 +45,42 @@ _MOVED_KEYS = {
 
 
 @dataclass
+class GridConfig:
+    """Parameters for the uniform pixel grid (still images only).
+
+    ``method`` chooses between a uniform grid, whose pixels all have the same
+    size, fractional or not (``uniform``), and lines detected one by one with
+    whole pixel widths between them (``lines``, see :class:`MeshConfig`).
+    ``auto`` takes the uniform one if the image's edges are on it.
+    """
+
+    method: str = "auto"  # "auto", "uniform" or "lines"
+    size: tuple[int, int] | None = None  # the result's (width, height), if known
+    min_strength: float = 0.6  # auto: share of the edges on the grid that's enough
+    steady_min_strength: float = 0.45  # the same, if the grid doesn't drift
+    steady_max_drift: float = 0.1  # largest drift, in pixels, that's none
+    cell_margin: float = 0.25  # fraction of a cell ignored at each side (blur)
+
+    def __post_init__(self) -> None:
+        if self.method not in ("auto", "uniform", "lines"):
+            raise ValueError(
+                f"Unknown grid method {self.method!r}. "
+                f"Valid options: auto, uniform, lines."
+            )
+        if self.size is not None:
+            # YAML has no tuples; _build only converts where the default is one
+            self.size = tuple(self.size)
+            if len(self.size) != 2 or any(n < 1 for n in self.size):
+                raise ValueError(f"grid size must be [width, height], got {self.size}.")
+            if self.method == "lines":
+                raise ValueError("grid size can't be used with grid method 'lines'.")
+        if not 0 <= self.cell_margin < 0.5:
+            raise ValueError(
+                f"cell_margin must be in [0, 0.5), got {self.cell_margin}."
+            )
+
+
+@dataclass
 class HoughConfig:
     """Parameters for the probabilistic Hough line transform (grid detection)."""
 
@@ -252,6 +288,7 @@ class PixelateConfig:
     scale_result: int | None = None
     transparent_background: bool = False
     pixel_width: int | None = None
+    grid: GridConfig = field(default_factory=GridConfig)
     mesh: MeshConfig = field(default_factory=MeshConfig)
     colors: ColorConfig = field(default_factory=ColorConfig)
     video: VideoConfig = field(default_factory=VideoConfig)
@@ -301,6 +338,7 @@ class PixelateConfig:
                 f"version {CONFIG_VERSION} configs." + _CHANGELOG_HINT
             )
         # Copy nested dicts before popping so the caller's input isn't mutated.
+        grid_data = dict(data.pop("grid", None) or {})
         mesh_data = dict(data.pop("mesh", None) or {})
         colors_data = dict(data.pop("colors", None) or {})
         video_data = dict(data.pop("video", None) or {})
@@ -308,6 +346,7 @@ class PixelateConfig:
         palette_data = dict(colors_data.pop("palette", None) or {})
         dominant_data = dict(colors_data.pop("dominant", None) or {})
 
+        grid = _build(GridConfig, grid_data)
         mesh = _build(MeshConfig, mesh_data, hough=_build(HoughConfig, hough_data))
         colors = _build(
             ColorConfig,
@@ -316,7 +355,7 @@ class PixelateConfig:
             dominant=_build(DominantConfig, dominant_data),
         )
         video = _build(VideoConfig, video_data)
-        return _build(cls, data, mesh=mesh, colors=colors, video=video)
+        return _build(cls, data, grid=grid, mesh=mesh, colors=colors, video=video)
 
 
 def _build(dc_type, data: dict, **nested):

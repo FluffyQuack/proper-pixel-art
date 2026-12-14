@@ -39,6 +39,7 @@ def _config_values(**overrides) -> dict:
         scale_result=1,
         initial_upscale_factor=2,
         pixel_width=0,
+        grid_method="auto",
         transparent_background=False,
         crop_border_pixels=2,
         canny_low=50,
@@ -76,6 +77,7 @@ def test_build_config_maps_all_ui_values() -> None:
             scale_result=3,
             initial_upscale_factor=2,
             pixel_width=5,
+            grid_method="lines",
             transparent_background=True,
             crop_border_pixels=1,
             canny_low=40,
@@ -94,6 +96,7 @@ def test_build_config_maps_all_ui_values() -> None:
     assert cfg.colors.method == "palette"
     assert cfg.colors.palette.num_colors == 16
     assert cfg.pixel_width == 5
+    assert cfg.grid.method == "lines"
     assert cfg.transparent_background is True
 
     assert cfg.mesh.crop_border_pixels == 1

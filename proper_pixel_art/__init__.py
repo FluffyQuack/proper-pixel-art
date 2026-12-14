@@ -6,6 +6,7 @@ from importlib.metadata import version as _version
 from proper_pixel_art.config import (
     ColorConfig,
     DominantConfig,
+    GridConfig,
     HoughConfig,
     MeshConfig,
     PaletteConfig,
@@ -35,6 +36,7 @@ __all__ = [
     "pixelate_video",
     "PixelateResult",
     "PixelateConfig",
+    "GridConfig",
     "MeshConfig",
     "ColorConfig",
     "PaletteConfig",

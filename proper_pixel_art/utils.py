@@ -16,9 +16,10 @@ def build_output_path(
     """Resolve a directory output path to a default file name.
 
     A path with a suffix is treated as an explicit file path and returned
-    unchanged; a directory gets ``{input stem}{stem_suffix}.{ext}``.
+    unchanged, unless it's an existing directory with a dot in its name; a
+    directory gets ``{input stem}{stem_suffix}.{ext}``.
     """
-    if out_path.suffix:
+    if out_path.suffix and not out_path.is_dir():
         return out_path
     return out_path / f"{input_path.stem}{stem_suffix}.{ext}"
 

@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from proper_pixel_art import colors, mesh, utils
+from proper_pixel_art import colors, grid, mesh, utils
 from proper_pixel_art.config import ColorConfig, PixelateConfig
 from proper_pixel_art.utils import Mesh
 
@@ -48,6 +48,25 @@ def build_cell_map(mesh_lines: Mesh, image_hw: tuple[int, int]) -> CellMap:
     xs[(coords_x < lx[0]) | (coords_x >= lx[-1])] = -1
     ys[(coords_y < ly[0]) | (coords_y >= ly[-1])] = -1
 
+    return _cell_map_from_indices(xs, ys, n_cols, n_rows)
+
+
+def build_grid_cell_map(
+    uniform_grid: grid.Grid, image_hw: tuple[int, int], margin: float
+) -> CellMap:
+    """Map every pixel of an image to its cell of a uniform grid. Those in the
+    outer ``margin`` of a cell get -1, as they're blurred with the next one."""
+    height, width = image_hw
+    axis_x, axis_y = uniform_grid
+    xs = grid.cell_indices(axis_x, width, margin)
+    ys = grid.cell_indices(axis_y, height, margin)
+    return _cell_map_from_indices(xs, ys, axis_x.cells, axis_y.cells)
+
+
+def _cell_map_from_indices(
+    xs: np.ndarray, ys: np.ndarray, n_cols: int, n_rows: int
+) -> CellMap:
+    """The cell map for each column's and row's cell index (-1: in none)."""
     cell_id = ys[:, None] * n_cols + xs[None, :]
     cell_id[(ys[:, None] < 0) | (xs[None, :] < 0)] = -1
 
@@ -287,7 +306,8 @@ class PixelateResult:
         mesh: (lines_x, lines_y) pixel-grid coordinates in the upscaled input
             frame (the input scaled by ``upscale_factor``).
         pixel_width: The input-image pixel width used (detected or configured),
-            in upscaled coordinates.
+            in upscaled coordinates. Only a uniform grid's can be fractional;
+            it's the width, as the height can differ a little.
         upscale_factor: The internal upscale factor ``mesh`` and
             ``pixel_width`` refer to; divide by it for original-image
             coordinates.
@@ -295,7 +315,7 @@ class PixelateResult:
 
     image: Image.Image
     mesh: Mesh
-    pixel_width: int
+    pixel_width: float
     upscale_factor: int
 
 
@@ -324,14 +344,26 @@ def pixelate(
 
     image_rgba = image.convert("RGBA")
 
-    # Calculate the pixel mesh lines
-    mesh_lines, upscale_factor, pixel_width = mesh.compute_mesh_with_scaling(
-        image_rgba,
-        cfg.initial_upscale_factor,
-        intermediate_dir=intermediate_dir,
-        pixel_width=cfg.pixel_width,
-        mesh_config=cfg.mesh,
-    )
+    cell_map = None
+    uniform_grid = grid.choose_grid(image_rgba, cfg.grid, cfg.pixel_width)
+    if uniform_grid is not None:
+        mesh_lines = grid.mesh_from_grid(uniform_grid, image_rgba.size)
+        upscale_factor, pixel_width = 1, uniform_grid[0].step
+        cell_map = build_grid_cell_map(
+            uniform_grid, (image_rgba.height, image_rgba.width), cfg.grid.cell_margin
+        )
+        if intermediate_dir is not None:
+            overlay = utils.overlay_mesh_lines(image_rgba, mesh_lines)
+            overlay.save(intermediate_dir / "mesh.png")
+    else:
+        # Calculate the pixel mesh lines
+        mesh_lines, upscale_factor, pixel_width = mesh.compute_mesh_with_scaling(
+            image_rgba,
+            cfg.initial_upscale_factor,
+            intermediate_dir=intermediate_dir,
+            pixel_width=cfg.pixel_width,
+            mesh_config=cfg.mesh,
+        )
 
     # Process colors: either quantize or preserve original (with alpha)
     skip_quantization = cfg.colors.method == "dominant"
@@ -362,6 +394,7 @@ def pixelate(
         skip_quantization=skip_quantization,
         original_alpha=scaled_alpha_array,
         color_config=cfg.colors,
+        cell_map=cell_map,
     )
 
     # Merge near-duplicate output colors (dominant-method speckle). Done

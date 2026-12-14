@@ -48,6 +48,7 @@ CONFIG_KEYS = (
     "scale_result",
     "initial_upscale_factor",
     "pixel_width",
+    "grid_method",
     "transparent_background",
     "crop_border_pixels",
     "canny_low",
@@ -86,6 +87,7 @@ def build_config(values: dict) -> PixelateConfig:
             # The UI slider uses 0 for "auto"; the config expects None.
             "pixel_width": int(values["pixel_width"]) or None,
             "transparent_background": bool(values["transparent_background"]),
+            "grid": {"method": values["grid_method"]},
             "mesh": {
                 "crop_border_pixels": int(values["crop_border_pixels"]),
                 "canny_thresholds": [
@@ -269,6 +271,11 @@ def create_demo():
                 step=1,
                 label="Pixel Width (0=auto)",
             )
+            grid_method = gr.Radio(
+                choices=["auto", "uniform", "lines"],
+                value=_DEFAULTS.grid.method,
+                label="Pixel Grid (images only; uniform: scaled evenly, lines: uneven)",
+            )
 
         with gr.Row():
             transparent = gr.Checkbox(
@@ -413,6 +420,7 @@ def create_demo():
             "scale_result": scale,
             "initial_upscale_factor": initial_upscale,
             "pixel_width": pixel_width,
+            "grid_method": grid_method,
             "transparent_background": transparent,
             "crop_border_pixels": crop_border_pixels,
             "canny_low": canny_low,

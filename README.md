@@ -39,6 +39,8 @@ Converts noisy, high-resolution pixel-art-style images (from generative models o
 - [Usage](#usage)
   - [Web Interface](#web-interface)
   - [CLI](#cli)
+  - [A folder of images](#a-folder-of-images)
+  - [Evenly scaled images (Nano Banana)](#evenly-scaled-images-nano-banana)
   - [Videos and GIFs](#videos-and-gifs)
   - [Python API](#python-api)
   - [Configuration file](#configuration-file)
@@ -195,13 +197,15 @@ ppa <input_path> -o <output_path> -c <palette_size> -s <scale> [-t]
 
 | Option                            | Description                                                                                               |
 | --------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| INPUT (positional)                | Source image, video, or GIF in pixel-art style                                                            |
-| `-o`, `--output` `<path>`         | Output directory or file path for result. (default: '.')                                                  |
+| INPUT (positional)                | Source image, video, or GIF in pixel-art style, or a [folder of images](#a-folder-of-images)              |
+| `-o`, `--output` `<path>`         | Output directory or file path for result. (default: '.'; for a folder, `pixelated` inside it)             |
 | `--color-method` `<dominant\|palette>` | Color selection method: `dominant` preserves the original colors, `palette` quantizes to a fixed palette. (default: dominant) |
 | `-c`, `--colors` `<int>`          | Palette size (1-256) for the palette method; implies `--color-method palette`. May need to try a few different values. |
 | `-s`, `--scale-result` `<int>`    | Upscale the result by this factor (each output pixel becomes an NxN block). (default: no scaling)         |
 | `-t`, `--transparent`             | Output with transparent background; `--no-transparent` overrides a config's `true`. (default: off)        |
 | `-u`, `--initial-upscale` `<int>` | Initial image upscale factor. Increasing this may help detect pixel edges. (default 2)                    |
+| `-g`, `--grid` `<auto\|uniform\|lines>` | Pixel grid: `uniform` has [pixels of one size](#evenly-scaled-images-nano-banana), fractional or not, `lines` follows an uneven grid. (default: auto, uniform if the image fits one) |
+| `--size` `<WxH>`                  | The result's size, if known (e.g. `576x247`): the whole image is divided evenly into that many pixels.    |
 | `-w`, `--pixel-width` `<int>`     | Width of the pixels in the input image. Omit to determine it automatically. (default: auto)               |
 | `--config` `<path>`               | YAML config file of pixelation parameters. Flags passed explicitly override values in the file. (default: none) |
 | `--intermediate-dir` `<path>`     | Directory to save images visualizing intermediate algorithm steps. Useful for development. (default: none) |
@@ -214,6 +218,30 @@ ppa assets/blob/blob.png -c 16 -s 25
 ```
 
 > Tip: `--colors` (`-c`) is the parameter most likely to need tuning — try a few values if the result looks off.
+
+### A folder of images
+
+```bash
+ppa <input_folder> -o <output_folder>
+```
+
+converts every image in the folder (PNG, JPEG, WebP, BMP, TIFF and GIF; not videos, nor its subfolders) with the same options. Without `-o` the results go in `pixelated` inside the input folder. An image that fails is reported and the rest are still converted; the exit code is then 1.
+
+### Evenly scaled images (Nano Banana)
+
+Nano Banana doesn't draw pixel art on a grid of its own, as GPT-4o does, but scales the whole picture evenly, so the pixels are all the same size and that's seldom a whole number: art of 576x247 pixels comes back as 3061x1312, at 5.314 to a pixel. Following it with whole pixel sizes adds a row or column here and there, and the result is a few percent too big.
+
+`ppa` recognizes such images and reads them on a uniform grid instead, so that picture gives exactly 576x247. It logs the grid it used:
+
+```
+uniform grid: 576x247 pixels of 5.314x5.312 (strength 0.84, drift 0.01)
+```
+
+- `--size 576x247` skips the detection when you know the size, for example because you scaled the model's input up from it yourself.
+- `--grid uniform` uses the uniform grid that fits best even if the image doesn't fit it well, and `--grid lines` never uses one. A `--pixel-width` is a whole number, so it goes with `lines` unless you say `--grid uniform` too, where it says about how big the pixels are.
+- For art you gave the model to change: keep to an aspect ratio it can make, adding a plain bar if needed. Otherwise it stretches or crops the picture, and the pixels of the result aren't over those of the input any more.
+
+Videos and GIFs always use `lines`.
 
 ### Videos and GIFs
 
@@ -274,7 +302,7 @@ All tuning lives in the config object (see [Configuration file](#configuration-f
 
 - `image` — the true-resolution PIL image.
 - `mesh` — the detected `(lines_x, lines_y)` pixel-grid coordinates.
-- `pixel_width` — the input-image pixel width used (detected or configured).
+- `pixel_width` — the input-image pixel width used (detected or configured); a fraction on a uniform grid.
 - `upscale_factor` — the internal upscale factor `mesh`/`pixel_width` are expressed in; divide by it for original-image coordinates.
 
 `pixelate_video` returns the output file `Path`.
@@ -331,6 +359,8 @@ Here's a step-by-step overview, applied to this GPT-4o-generated blob:
 - Note that this image is high resolution and noisy.
 
 <img src="https://raw.githubusercontent.com/KennethJAllen/proper-pixel-art/main/assets/blob/zoom.png" width="80%" alt="The blob is noisy."/>
+
+0) Look for a uniform grid: the color changes across each column and row boundary are summed up, and the strongest frequency in their spectrum is the grid's. If enough of the edges are on it, all over the image, each pixel of the result is read from the middle half of its cell on that grid (steps 7 and 8), and steps 1 to 6 are skipped. Those are for grids that aren't even, like this one.
 
 1) Trim the edges of the image and replace mostly-transparent pixels (alpha below 50%) with a background color.
     - This is to work around some issues with models such as GPT-4o not giving a perfectly transparent background.

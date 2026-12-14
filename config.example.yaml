@@ -11,6 +11,14 @@ scale_result: null        # upscale the result by this factor; null = no scaling
 transparent_background: false
 pixel_width: null         # width of the input's logical pixels; null = auto-detect
 
+grid:                     # uniform pixel grid (still images only)
+  method: auto            # auto, uniform (all pixels the same size, e.g. 5.314) or lines (see mesh)
+  size: null              # the result's [width, height] if known: the whole image is divided into that
+  min_strength: 0.6       # auto: share of the edges on a uniform grid that's enough to use it (0-1)
+  steady_min_strength: 0.45 # the same, if the grid doesn't drift across the image
+  steady_max_drift: 0.1   # largest drift, in pixels of the art, that's none
+  cell_margin: 0.25       # fraction of a cell ignored at each side, where it's blurred
+
 mesh:
   crop_border_pixels: 2
   canny_thresholds: [50, 200]
